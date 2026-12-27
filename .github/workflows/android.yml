@@ -4,7 +4,8 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -12,10 +13,12 @@ permissions:
 env:
   SDL_VERSION: release-2.30.11
   SDL_TTF_VERSION: release-2.22.0
+  ANDROID_NDK_VERSION: 27.2.12479018
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
@@ -26,33 +29,73 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Locate Android project
+        id: project
+        shell: bash
+        run: |
+          if [ -f "settings.gradle" ] && [ -f "app/build.gradle" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "RogueliteAndroid/settings.gradle" ] && [ -f "RogueliteAndroid/app/build.gradle" ]; then
+            echo "dir=RogueliteAndroid" >> "$GITHUB_OUTPUT"
+          else
+            echo "Android project not found!"
+            find . -maxdepth 3 -type f
+            exit 1
+          fi
 
-      - name: Install Android NDK and CMake
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          fi
+          echo "y" | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;$ANDROID_NDK_VERSION" \
+            "cmake;3.22.1"
+
+      - name: Set Android NDK
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Fetch SDL2 and SDL2_ttf sources
+      - name: Download SDL2
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           mkdir -p native
-          git clone --depth 1 --branch "$SDL_VERSION" https://github.com/libsdl-org/SDL.git native/SDL
-          git clone --depth 1 --branch "$SDL_TTF_VERSION" --recurse-submodules https://github.com/libsdl-org/SDL_ttf.git native/SDL_ttf
-          mkdir -p app/src/main/sdl-java
-          cp -R native/SDL/android-project/app/src/main/java/org app/src/main/sdl-java/
+          git clone --depth 1 --branch "$SDL_VERSION" \
+            https://github.com/libsdl-org/SDL.git native/SDL
 
-      - name: Build debug APK
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-        run: gradle --no-daemon assembleDebug
+      - name: Download SDL2_ttf
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          git clone --depth 1 --branch "$SDL_TTF_VERSION" --recurse-submodules \
+            https://github.com/libsdl-org/SDL_ttf.git native/SDL_ttf
+
+      - name: Copy SDL Android Java files
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          mkdir -p app/src/main/sdl-java
+          cp -R native/SDL/android-project/app/src/main/java/org \
+            app/src/main/sdl-java/
+
+      - name: Build APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          gradle --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RogueliteDungeon-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
