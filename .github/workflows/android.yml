@@ -1,0 +1,58 @@
+
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+env:
+  SDL_VERSION: release-2.30.11
+  SDL_TTF_VERSION: release-2.22.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and CMake
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Fetch SDL2 and SDL2_ttf sources
+        run: |
+          mkdir -p native
+          git clone --depth 1 --branch "$SDL_VERSION" https://github.com/libsdl-org/SDL.git native/SDL
+          git clone --depth 1 --branch "$SDL_TTF_VERSION" --recurse-submodules https://github.com/libsdl-org/SDL_ttf.git native/SDL_ttf
+          mkdir -p app/src/main/sdl-java
+          cp -R native/SDL/android-project/app/src/main/java/org app/src/main/sdl-java/
+
+      - name: Build debug APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RogueliteDungeon-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
